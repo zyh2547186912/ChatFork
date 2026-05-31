@@ -1,0 +1,32 @@
+{
+  "name": "chatfork",
+  "version": "0.1.0",
+  "description": "Visualize Claude Code conversations as interactive trees",
+  "type": "module",
+  "bin": {
+    "chatfork": "./dist/bin/chatfork.js"
+  },
+  "scripts": {
+    "dev": "concurrently \"tsx watch server/index.ts\" \"cd web && npx vite\"",
+    "dev:server": "tsx watch server/index.ts",
+    "dev:web": "cd web && npx vite",
+    "build": "tsc -p tsconfig.server.json && cd web && npx vite build",
+    "start": "tsx bin/chatfork.ts"
+  },
+  "keywords": ["claude-code", "conversation", "tree", "visualization", "fork", "session"],
+  "license": "MIT",
+  "dependencies": {
+    "chokidar": "^4.0.3",
+    "cors": "^2.8.5",
+    "express": "^4.21.1",
+    "open": "^10.1.0"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.10.0",
+    "concurrently": "^9.1.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.2"
+  }
+}
