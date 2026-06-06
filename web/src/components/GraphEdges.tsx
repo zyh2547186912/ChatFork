@@ -17,23 +17,20 @@ export default function GraphEdges({ edges }: Props) {
         let path: string;
 
         if (x1 === x2) {
-          // Straight vertical line (same column)
+          // Straight vertical line (same lane)
           path = `M ${x1} ${y1} L ${x2} ${y2}`;
         } else {
-          // Curved connection for branch/merge
-          // From parent to child in different column
+          // Curved connection where a branch leaves its parent lane
           const midY = y1 + ROW_HEIGHT / 2;
           path = `M ${x1} ${y1} L ${x1} ${midY} C ${x1} ${midY + 10}, ${x2} ${midY + 10}, ${x2} ${midY + ROW_HEIGHT / 2} L ${x2} ${y2}`;
         }
 
-        // Color based on target column
-        const color = edge.toColumn === 0
-          ? 'rgba(139, 92, 246, 0.4)' // violet for main trunk
-          : edge.toColumn === 1
-            ? 'rgba(251, 191, 36, 0.35)' // amber for branch 1
-            : edge.toColumn === 2
-              ? 'rgba(56, 189, 248, 0.35)' // sky for branch 2
-              : 'rgba(244, 114, 182, 0.3)'; // pink for others
+        // Color by branch kind: trunk = violet, fork = amber, sidechain = faint dashed gray
+        const color = edge.kind === 'trunk'
+          ? 'rgba(139, 92, 246, 0.45)'
+          : edge.kind === 'fork'
+            ? 'rgba(251, 191, 36, 0.5)'
+            : 'rgba(148, 163, 184, 0.3)';
 
         return (
           <path
@@ -41,7 +38,8 @@ export default function GraphEdges({ edges }: Props) {
             d={path}
             fill="none"
             stroke={color}
-            strokeWidth={1.5}
+            strokeWidth={edge.kind === 'sidechain' ? 1 : 1.5}
+            strokeDasharray={edge.kind === 'sidechain' ? '3 3' : undefined}
             strokeLinecap="round"
           />
         );

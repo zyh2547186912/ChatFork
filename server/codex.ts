@@ -10,6 +10,7 @@ const INDEX_FILE = join(CODEX_DIR, 'session_index.jsonl');
 export interface CodexSession {
   id: string;
   threadName: string;
+  title: string;
   updatedAt: string;
   filePath: string;
   size: number;
@@ -72,27 +73,32 @@ async function buildFileIndex(): Promise<Map<string, string>> {
 }
 
 /**
- * Get cwd from a Codex session file (read only first line)
+ * Read the head of a Codex session file (first line is a huge system prompt, so
+ * read a generous window) to get cwd and a title from the first user message.
  */
-async function getSessionCwd(filePath: string): Promise<string | null> {
+async function getCodexMeta(filePath: string): Promise<{ cwd: string | null; title: string }> {
   try {
-    // The first line can be very large (contains system prompt), so read enough
-    const fd = await import('node:fs').then(fs =>
-      fs.promises.open(filePath, 'r')
-    );
-    const buf = Buffer.alloc(64 * 1024); // 64KB should cover the first line
+    const fd = await import('node:fs').then(fs => fs.promises.open(filePath, 'r'));
+    const buf = Buffer.alloc(256 * 1024);
     const { bytesRead } = await fd.read(buf, 0, buf.length, 0);
     await fd.close();
 
-    const text = buf.toString('utf-8', 0, bytesRead);
-    const firstLine = text.split('\n')[0];
-    if (!firstLine) return null;
-    const obj = JSON.parse(firstLine);
-    if (obj.type === 'session_meta' && obj.payload?.cwd) {
-      return obj.payload.cwd;
+    const lines = buf.toString('utf-8', 0, bytesRead).split('\n');
+    let cwd: string | null = null;
+    let title = '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let obj: any;
+      try { obj = JSON.parse(line); } catch { continue; } // last line may be truncated
+      if (obj.type === 'session_meta' && obj.payload?.cwd && !cwd) cwd = obj.payload.cwd;
+      if (!title && obj.type === 'event_msg' && obj.payload?.type === 'user_message' && obj.payload.message) {
+        title = String(obj.payload.message).replace(/\s+/g, ' ').trim().slice(0, 80);
+      }
+      if (cwd && title) break;
     }
+    return { cwd, title };
   } catch {}
-  return null;
+  return { cwd: null, title: '' };
 }
 
 /**
@@ -131,11 +137,12 @@ export async function listCodexProjects(): Promise<CodexProject[]> {
     const fileStat = await stat(filePath).catch(() => null);
     if (!fileStat) continue;
 
-    const cwd = await getSessionCwd(filePath);
+    const { cwd, title } = await getCodexMeta(filePath);
 
     sessions.push({
       id: entry.id,
       threadName: entry.threadName,
+      title: entry.threadName || title,
       updatedAt: entry.updatedAt,
       filePath,
       size: fileStat.size,

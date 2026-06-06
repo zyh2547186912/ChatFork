@@ -4,8 +4,7 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { execSync } from 'node:child_process';
-import { findCommitForNode } from '../commit-map.js';
+import { resolveCommitForChain } from '../commit-map.js';
 
 const router = Router();
 const CLAUDE_DIR = join(homedir(), '.claude', 'projects');
@@ -14,12 +13,12 @@ const CLAUDE_DIR = join(homedir(), '.claude', 'projects');
  * POST /api/fork
  * Body: { projectId, sessionId, nodeId }
  *
- * Creates a new session JSONL file containing all messages
- * from root to the specified node. The user can then resume
- * from this point with `claude --resume <new-session-id>`.
+ * Creates a new session JSONL file containing all messages from root to the
+ * specified node. The user resumes with `claude --resume <new-session-id>`.
  *
- * If a git auto-commit exists for this node, also checks out
- * a new branch at that commit.
+ * The code itself is a single shared working tree — we do NOT auto-checkout.
+ * Instead, if an auto-commit anchor exists at/above the fork point, we return
+ * copy-paste git commands so the user decides when to align the working tree.
  */
 router.post('/', async (req, res) => {
   try {
@@ -92,9 +91,10 @@ router.post('/', async (req, res) => {
     });
     await writeFile(newFilePath, metadataLine + '\n' + outputLines.join('\n') + '\n', 'utf-8');
 
-    // Try git checkout if auto-commit exists for this node
-    let gitBranch: string | null = null;
-    let gitSwitched = false;
+    // Resolve the closest commit at/above the fork point (ancestor fallback).
+    // chain is nearest-first: [nodeId, parent, ..., root].
+    const ancestorChain = [...pathIds].reverse();
+    const resolved = await resolveCommitForChain(ancestorChain);
 
     let cwd = '';
     for (const line of lines) {
@@ -104,25 +104,11 @@ router.post('/', async (req, res) => {
       } catch {}
     }
 
-    if (cwd && existsSync(join(cwd, '.git'))) {
-      const commitHash = await findCommitForNode(sessionId, nodeId);
-      if (commitHash) {
-        try {
-          // Stash uncommitted changes if any
-          const status = execSync('git status --porcelain', { cwd, encoding: 'utf-8' }).trim();
-          if (status.length > 0) {
-            execSync('git stash push -m "chatfork: auto-stash before fork checkout"', { cwd, encoding: 'utf-8' });
-          }
-
-          const branchName = `chatfork/${newSessionId.slice(0, 8)}`;
-          execSync(`git checkout -b ${branchName} ${commitHash}`, { cwd, encoding: 'utf-8' });
-          gitBranch = branchName;
-          gitSwitched = true;
-          console.log(`[fork] checked out branch ${branchName} at ${commitHash.slice(0, 8)}`);
-        } catch (err: any) {
-          console.error('[fork] git checkout failed:', err.message);
-        }
-      }
+    const branchName = `chatfork/${newSessionId.slice(0, 8)}`;
+    const gitCommands: string[] = [];
+    if (resolved) {
+      gitCommands.push(`git stash push -u -m "wip before chatfork branch"   # 仅当工作区有未提交改动`);
+      gitCommands.push(`git checkout -b ${branchName} ${resolved.commit}`);
     }
 
     res.json({
@@ -131,8 +117,10 @@ router.post('/', async (req, res) => {
       messageCount: outputLines.length,
       resumeCommand: `claude --resume ${newSessionId}`,
       filePath: newFilePath,
-      gitBranch,
-      gitSwitched,
+      cwd: cwd || null,
+      targetCommit: resolved?.commit || null,
+      gitBranch: resolved ? branchName : null,
+      gitCommands,
     });
   } catch (err) {
     console.error('Fork error:', err);
@@ -141,3 +129,4 @@ router.post('/', async (req, res) => {
 });
 
 export default router;
+

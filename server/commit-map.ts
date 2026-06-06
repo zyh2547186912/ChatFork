@@ -45,11 +45,34 @@ export async function getCommit(sessionId: string, nodeId: string): Promise<stri
 }
 
 /**
- * Find the closest commit for a node by walking up the ancestor path.
- * Returns the commit hash for the node itself, or null if not found.
+ * Index the commit map by nodeId alone. Claude uuids are globally unique, so a
+ * node's commit can be found regardless of which session committed it — this is
+ * what makes commit lookup survive forks (a shared node committed under the base
+ * session is still found when viewed inside a fork).
  */
-export async function findCommitForNode(sessionId: string, nodeId: string): Promise<string | null> {
-  return getCommit(sessionId, nodeId);
+export async function getCommitsByNode(): Promise<Map<string, string>> {
+  const data = await loadMap();
+  const byNode = new Map<string, string>();
+  for (const [key, hash] of Object.entries(data)) {
+    const sep = key.lastIndexOf(':');
+    if (sep >= 0) byNode.set(key.slice(sep + 1), hash);
+  }
+  return byNode;
+}
+
+/**
+ * Resolve a commit for a node, walking up its ancestor chain until one is found.
+ * `chain` must be ordered nearest-first: [nodeId, parentId, ..., rootId].
+ * Returns the matched node + commit, or null. A node with no commit of its own
+ * falls back to the most recent committed ancestor (the code state at that turn).
+ */
+export async function resolveCommitForChain(chain: string[]): Promise<{ nodeId: string; commit: string } | null> {
+  const byNode = await getCommitsByNode();
+  for (const id of chain) {
+    const commit = byNode.get(id);
+    if (commit) return { nodeId: id, commit };
+  }
+  return null;
 }
 
 export { COMMIT_MAP_PATH };

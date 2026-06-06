@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import type { Project, Session, ConversationTree } from '../types';
 
 interface Props {
-  onSelect: (projectId: string, sessionId: string, tree: ConversationTree) => void;
+  onSelect: (projectId: string, sessionId: string, source: string | undefined, tree: ConversationTree) => void;
 }
 
 export default function SessionList({ onSelect }: Props) {
@@ -14,6 +14,8 @@ export default function SessionList({ onSelect }: Props) {
   const [loadingTree, setLoadingTree] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<{ projectId: string; sessionId: string } | null>(null);
   const [sourceFilter, setSourceFilter] = useState<'claude' | 'codex'>('claude');
+  const [sortBy, setSortBy] = useState<'time' | 'size' | 'messages'>('time');
+  const [forkFilter, setForkFilter] = useState<'all' | 'root' | 'fork'>('all');
 
   useEffect(() => {
     fetch('/api/projects')
@@ -45,7 +47,8 @@ export default function SessionList({ onSelect }: Props) {
     try {
       const res = await fetch(`/api/tree/${projectId}/${sessionId}`);
       const tree = await res.json();
-      onSelect(projectId, sessionId, tree);
+      const source = projectId.startsWith('codex:') ? 'codex' : 'claude';
+      onSelect(projectId, sessionId, source, tree);
     } catch {
       // handle error
     }
@@ -69,6 +72,44 @@ export default function SessionList({ onSelect }: Props) {
       alert('删除请求失败');
     }
     setDeleteConfirm(null);
+  };
+
+  /** Sort + filter + nest forks under their source session. Returns flat rows with depth. */
+  const buildRows = (list: Session[]): { session: Session; depth: number }[] => {
+    const cmp = (a: Session, b: Session): number => {
+      if (sortBy === 'size') return b.size - a.size;
+      if (sortBy === 'messages') return (b.messageCount || 0) - (a.messageCount || 0);
+      return new Date(b.lastModified).getTime() - new Date(a.lastModified).getTime();
+    };
+
+    if (forkFilter === 'root') return list.filter(s => !s.isFork).sort(cmp).map(session => ({ session, depth: 0 }));
+    if (forkFilter === 'fork') return list.filter(s => s.isFork).sort(cmp).map(session => ({ session, depth: 0 }));
+
+    // 'all': nest forks under their in-list source (fork lineage tree)
+    const byId = new Map(list.map(s => [s.id, s]));
+    const childrenOf = new Map<string, Session[]>();
+    const roots: Session[] = [];
+    for (const s of list) {
+      const srcId = s.forkOf?.sessionId;
+      if (srcId && byId.has(srcId)) {
+        (childrenOf.get(srcId) || childrenOf.set(srcId, []).get(srcId)!).push(s);
+      } else {
+        roots.push(s);
+      }
+    }
+    const rows: { session: Session; depth: number }[] = [];
+    const emit = (s: Session, depth: number, seen: Set<string>) => {
+      if (seen.has(s.id)) return;
+      seen.add(s.id);
+      rows.push({ session: s, depth });
+      const kids = (childrenOf.get(s.id) || []).sort(cmp);
+      for (const k of kids) emit(k, depth + 1, seen);
+    };
+    const seen = new Set<string>();
+    for (const r of roots.sort(cmp)) emit(r, 0, seen);
+    // any session whose source was filtered/missing and not yet emitted
+    for (const s of list) if (!seen.has(s.id)) emit(s, 0, seen);
+    return rows;
   };
 
   /** Format folder name for display */
@@ -178,36 +219,54 @@ export default function SessionList({ onSelect }: Props) {
               ) : sessions.length === 0 ? (
                 <p className="px-9 py-2 text-xs text-white/20">暂无会话</p>
               ) : (
-                sessions.map(session => (
+                <>
+                  {/* 排序 / 筛选控件 */}
+                  <div className="px-9 py-1.5 flex items-center gap-1.5 flex-wrap">
+                    <SmallSelect
+                      value={sortBy}
+                      onChange={(v) => setSortBy(v as any)}
+                      options={[['time', '最近'], ['messages', '消息数'], ['size', '大小']]}
+                    />
+                    <SmallSelect
+                      value={forkFilter}
+                      onChange={(v) => setForkFilter(v as any)}
+                      options={[['all', '全部'], ['root', '仅主线'], ['fork', '仅 Fork']]}
+                    />
+                  </div>
+                  {buildRows(sessions).map(({ session, depth }) => (
                   <div
                     key={session.id}
-                    className={`group relative w-full text-left pl-9 pr-4 py-2 transition-colors ${
+                    className={`group relative w-full text-left pr-4 py-2 transition-colors ${
                       activeSession === session.id
                         ? 'bg-violet-500/10 border-l-2 border-violet-500'
                         : 'hover:bg-white/[0.02] border-l-2 border-transparent'
                     }`}
+                    style={{ paddingLeft: 36 + depth * 14 }}
                   >
                     <button
                       onClick={() => loadTree(project.id, session.id)}
                       className="w-full text-left"
                     >
-                      <div className="flex items-center justify-between">
-                        <span className={`text-xs ${activeSession === session.id ? 'text-violet-300' : 'text-white/50'}`}>
-                          {formatDate(session.lastModified)}
-                        </span>
-                        <span className="text-[11px] text-white/20">
-                          {formatSize(session.size)}
+                      <div className="flex items-center gap-2">
+                        {session.isFork && <span className="text-[11px] text-amber-400/80 flex-shrink-0">⑂</span>}
+                        <span className={`text-[12px] truncate flex-1 ${activeSession === session.id ? 'text-violet-200' : 'text-white/70'}`}>
+                          {session.title || session.threadName || session.id.slice(0, 8)}
                         </span>
                       </div>
-                      {(session as any).threadName ? (
-                        <p className="text-[11px] text-white/40 mt-0.5 truncate">
-                          {(session as any).threadName}
-                        </p>
-                      ) : (
-                        <p className="text-[11px] text-white/25 mt-0.5 font-mono truncate">
-                          {session.id.slice(0, 8)}
-                        </p>
-                      )}
+                      <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-white/25">
+                        <span>{formatDate(session.lastModified)}</span>
+                        <span className="text-white/10">·</span>
+                        <span>{formatSize(session.size)}</span>
+                        {typeof session.messageCount === 'number' && session.messageCount > 0 && (
+                          <>
+                            <span className="text-white/10">·</span>
+                            <span>{session.messageCount} 条</span>
+                          </>
+                        )}
+                        {session.forkOf && (
+                          <span className="ml-1 text-amber-400/60 font-mono">fork of {session.forkOf.sessionId.slice(0, 8)}</span>
+                        )}
+                      </div>
                     </button>
                     <button
                       onClick={(e) => { e.stopPropagation(); setDeleteConfirm({ projectId: project.id, sessionId: session.id }); }}
@@ -219,7 +278,8 @@ export default function SessionList({ onSelect }: Props) {
                       </svg>
                     </button>
                   </div>
-                ))
+                  ))}
+                </>
               )}
             </div>
           )}
@@ -257,5 +317,19 @@ export default function SessionList({ onSelect }: Props) {
         </div>
       )}
     </div>
+  );
+}
+
+function SmallSelect({ value, onChange, options }: { value: string; onChange: (v: string) => void; options: [string, string][] }) {
+  return (
+    <select
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className="bg-white/[0.04] border border-white/10 rounded text-[10px] text-white/50 px-1.5 py-0.5 outline-none hover:bg-white/[0.07] cursor-pointer"
+    >
+      {options.map(([v, label]) => (
+        <option key={v} value={v} className="bg-[#1a1a2e] text-white/80">{label}</option>
+      ))}
+    </select>
   );
 }

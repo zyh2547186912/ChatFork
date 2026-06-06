@@ -9,6 +9,7 @@ import treeRouter from './routes/tree.js';
 import forkRouter from './routes/fork.js';
 import searchRouter from './routes/search.js';
 import exportRouter from './routes/export.js';
+import convertRouter from './routes/convert.js';
 import { startWatcher } from './watcher.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -25,6 +26,7 @@ app.use('/api/tree', treeRouter);
 app.use('/api/fork', forkRouter);
 app.use('/api/search', searchRouter);
 app.use('/api/export', exportRouter);
+app.use('/api/convert', convertRouter);
 
 // Serve static frontend in production
 const staticDir = join(__dirname, '..', 'web', 'dist');

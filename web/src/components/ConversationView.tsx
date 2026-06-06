@@ -6,8 +6,11 @@ import SearchBar from './SearchBar';
 
 interface Props {
   tree: ConversationTree;
-  sessionInfo: { projectId: string; sessionId: string } | null;
+  sessionInfo: { projectId: string; sessionId: string; source?: string } | null;
   onFork: (nodeId: string) => void;
+  onLoadForkSession?: (forkSessionId: string) => void;
+  onConvert?: () => void;
+  converting?: boolean;
   forkMap?: Record<string, string[]>;
 }
 
@@ -64,7 +67,7 @@ function getPathToNode(tree: ConversationTree, targetId: string): string[] {
   return path;
 }
 
-export default function ConversationView({ tree, sessionInfo, onFork, forkMap }: Props) {
+export default function ConversationView({ tree, sessionInfo, onFork, onLoadForkSession, onConvert, converting, forkMap }: Props) {
   const [currentPath, setCurrentPath] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [showMinimap, setShowMinimap] = useState(false);
@@ -80,8 +83,7 @@ export default function ConversationView({ tree, sessionInfo, onFork, forkMap }:
   const stats = useMemo(() => {
     const total = Object.keys(tree.nodes).length;
     const branches = Object.values(tree.nodes).filter(n => n.children.length > 1).length;
-    const tokens = tree.totalTokens.input + tree.totalTokens.output;
-    return { total, branches, tokens };
+    return { total, branches, peakContext: tree.tokenSummary.peakContext, output: tree.tokenSummary.output };
   }, [tree]);
 
   const searchResults = useMemo(() => {
@@ -191,8 +193,11 @@ export default function ConversationView({ tree, sessionInfo, onFork, forkMap }:
           <span className="text-white/30">分支</span>
           <span className="text-amber-400 font-medium">{stats.branches}</span>
           <span className="text-white/10 mx-1">|</span>
-          <span className="text-white/30">Token</span>
-          <span className="text-white/70 font-medium">{formatTokens(stats.tokens)}</span>
+          <span className="text-white/30">上下文峰值</span>
+          <span className="text-white/70 font-medium">{formatTokens(stats.peakContext)}</span>
+          <span className="text-white/10 mx-1">|</span>
+          <span className="text-white/30">输出</span>
+          <span className="text-white/70 font-medium">{formatTokens(stats.output)}</span>
         </div>
 
         <div className="ml-auto flex items-center gap-2">
@@ -208,6 +213,15 @@ export default function ConversationView({ tree, sessionInfo, onFork, forkMap }:
           >
             导出
           </button>
+          {onConvert && (
+            <button
+              onClick={onConvert}
+              disabled={converting}
+              className="px-2.5 py-1.5 rounded-md text-[11px] bg-green-500/10 text-green-400/80 hover:bg-green-500/20 transition-colors disabled:opacity-50"
+            >
+              {converting ? '转换中...' : '转换'}
+            </button>
+          )}
           <button
             onClick={() => setShowMinimap(!showMinimap)}
             className={`px-2.5 py-1.5 rounded-md text-[11px] transition-colors ${
@@ -227,7 +241,7 @@ export default function ConversationView({ tree, sessionInfo, onFork, forkMap }:
               const node = tree.nodes[nodeId];
               if (!node) return null;
 
-              const isEmpty = !node.content && !node.toolUse && !node.thinking;
+              const isEmpty = !node.content && !node.toolUse && !node.thinking && !node.toolResults && !node.images;
               if (isEmpty) return null;
 
               const parent = node.parentId ? tree.nodes[node.parentId] : null;
@@ -261,11 +275,15 @@ export default function ConversationView({ tree, sessionInfo, onFork, forkMap }:
 
                   {/* Fork 标记 */}
                   {nodeForks && nodeForks.length > 0 && (
-                    <div className="ml-12 mb-2">
+                    <div className="ml-12 mb-2 flex flex-wrap gap-1">
                       {nodeForks.map(sid => (
-                        <span key={sid} className="inline-block text-[10px] text-amber-400/70 bg-amber-400/10 px-2 py-0.5 rounded mr-1">
+                        <button
+                          key={sid}
+                          onClick={() => onLoadForkSession?.(sid)}
+                          className="inline-block text-[10px] text-amber-400/70 bg-amber-400/10 px-2 py-0.5 rounded hover:bg-amber-400/20 transition-colors cursor-pointer"
+                        >
                           ⑂ Fork → {sid.slice(0, 8)}
-                        </span>
+                        </button>
                       ))}
                     </div>
                   )}

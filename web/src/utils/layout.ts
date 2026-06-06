@@ -1,5 +1,7 @@
 import type { ConversationTree, TreeNode } from '../types';
 
+export type BranchKind = 'trunk' | 'fork' | 'sidechain';
+
 export interface LayoutNode {
   id: string;
   node: TreeNode;
@@ -9,6 +11,8 @@ export interface LayoutNode {
   y: number;
   isBranchPoint: boolean;
   isMainTrunk: boolean;
+  branchKind: BranchKind;
+  branchLabel?: string;
 }
 
 export interface LayoutEdge {
@@ -18,6 +22,7 @@ export interface LayoutEdge {
   toColumn: number;
   fromRow: number;
   toRow: number;
+  kind: BranchKind;
 }
 
 export interface GraphLayout {
@@ -31,226 +36,128 @@ export const ROW_HEIGHT = 36;
 export const COLUMN_WIDTH = 20;
 export const NODE_OFFSET_X = 140; // left padding for the graph lines area
 
-/**
- * Find the main trunk: the longest path from any root to any leaf.
- * Uses depth-first traversal, preferring non-sidechain children.
- */
-function findMainTrunk(tree: ConversationTree): string[] {
-  if (tree.rootIds.length === 0) return [];
-
-  const depths = new Map<string, number>();
-
-  function getDepth(nodeId: string): number {
-    if (depths.has(nodeId)) return depths.get(nodeId)!;
-    const node = tree.nodes[nodeId];
-    if (!node || node.children.length === 0) {
-      depths.set(nodeId, 0);
-      return 0;
-    }
-    const maxChildDepth = Math.max(...node.children.map(getDepth));
-    depths.set(nodeId, maxChildDepth + 1);
-    return maxChildDepth + 1;
-  }
-
-  for (const rootId of tree.rootIds) getDepth(rootId);
-
-  // Pick root with greatest depth
-  const startRoot = tree.rootIds.reduce((best, id) =>
-    getDepth(id) > getDepth(best) ? id : best, tree.rootIds[0]);
-
-  // Follow deepest child at each step
-  const path: string[] = [];
-  let current: string | undefined = startRoot;
-  while (current) {
-    path.push(current);
-    const node: TreeNode | undefined = tree.nodes[current];
-    if (!node || node.children.length === 0) break;
-    current = node.children.reduce((best: string, id: string) => {
-      const bestDepth = getDepth(best);
-      const idDepth = getDepth(id);
-      if (idDepth > bestDepth) return id;
-      if (idDepth === bestDepth && tree.nodes[best]?.isSidechain && !tree.nodes[id]?.isSidechain) return id;
-      return best;
-    }, node.children[0]);
-  }
-  return path;
+export interface LayoutOptions {
+  /** node ids that belong to a fork branch (owning session ≠ base session) */
+  forkNodeIds?: Set<string>;
+  /** node id → chip text, shown on fork branch start nodes */
+  branchLabels?: Record<string, string>;
 }
 
 /**
- * Compute the full graph layout.
- * 1. Find main trunk → column 0
- * 2. DFS from trunk branch points, assign branches to columns 1, 2, ...
- * 3. Assign row indices in DFS order (main trunk first, then branches)
+ * git-graph style lane layout:
+ *  - one node per row, in pre-order (parent above its descendants);
+ *  - the "primary" child (first non-sidechain) continues on the parent's lane,
+ *    so the original conversation stays a straight vertical trunk;
+ *  - every other child opens a new lane to the right; that lane is recycled once
+ *    its whole subtree is laid out, keeping the graph narrow like `git log --graph`.
  */
-export function computeLayout(tree: ConversationTree): GraphLayout {
+export function computeLayout(tree: ConversationTree, opts: LayoutOptions = {}): GraphLayout {
+  const forkNodeIds = opts.forkNodeIds ?? new Set<string>();
+  const branchLabels = opts.branchLabels ?? {};
+
   if (Object.keys(tree.nodes).length === 0) {
     return { nodes: [], edges: [], maxColumn: 0, totalRows: 0 };
   }
 
-  const mainTrunk = findMainTrunk(tree);
-  const mainTrunkSet = new Set(mainTrunk);
+  const placements = new Map<string, { column: number; row: number }>();
+  let row = 0;
+  let maxColumn = 0;
 
-  // Assign columns: main trunk = 0, branches get incrementing columns
-  const columnMap = new Map<string, number>();
-  let nextColumn = 1;
-
-  // All nodes in order (main trunk first, then branches in DFS order)
-  const orderedNodes: string[] = [];
-  const visited = new Set<string>();
-
-  // Place main trunk
-  for (const id of mainTrunk) {
-    columnMap.set(id, 0);
-    orderedNodes.push(id);
-    visited.add(id);
-  }
-
-  // Now DFS from each branch point on the main trunk
-  for (const trunkId of mainTrunk) {
-    const node = tree.nodes[trunkId];
-    if (!node || node.children.length <= 1) continue;
-
-    // Children not on main trunk are branches
-    const branchChildren = node.children.filter(id => !mainTrunkSet.has(id));
-    for (const branchStart of branchChildren) {
-      if (visited.has(branchStart)) continue;
-      const branchColumn = nextColumn++;
-      // DFS this branch
-      const stack = [branchStart];
-      while (stack.length > 0) {
-        const current = stack.pop()!;
-        if (visited.has(current)) continue;
-        visited.add(current);
-        columnMap.set(current, branchColumn);
-        orderedNodes.push(current);
-        const currentNode = tree.nodes[current];
-        if (currentNode) {
-          // Push children in reverse so first child is processed first
-          for (let i = currentNode.children.length - 1; i >= 0; i--) {
-            if (!visited.has(currentNode.children[i])) {
-              stack.push(currentNode.children[i]);
-            }
-          }
-        }
-      }
+  const occupied: boolean[] = [];
+  const claimLane = (preferred?: number): number => {
+    if (preferred !== undefined && !occupied[preferred]) {
+      occupied[preferred] = true;
+      if (preferred > maxColumn) maxColumn = preferred;
+      return preferred;
     }
-  }
+    let l = 0;
+    while (occupied[l]) l++;
+    occupied[l] = true;
+    if (l > maxColumn) maxColumn = l;
+    return l;
+  };
+  const release = (l: number) => { occupied[l] = false; };
 
-  // Handle any remaining unvisited nodes (disconnected roots, etc.)
+  const splitChildren = (node: TreeNode): { primary: string | null; others: string[] } => {
+    const children = node.children;
+    if (children.length === 0) return { primary: null, others: [] };
+    let pIdx = children.findIndex(c => !tree.nodes[c]?.isSidechain);
+    if (pIdx < 0) pIdx = 0;
+    return { primary: children[pIdx], others: children.filter((_, i) => i !== pIdx) };
+  };
+
+  const visited = new Set<string>();
+  const layoutSubtree = (id: string, lane: number) => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    placements.set(id, { column: lane, row: row++ });
+    const node = tree.nodes[id];
+    if (!node) return;
+    const { primary, others } = splitChildren(node);
+    if (primary) layoutSubtree(primary, lane);
+    for (const child of others) {
+      const childLane = claimLane();
+      layoutSubtree(child, childLane);
+      release(childLane);
+    }
+  };
+
   for (const rootId of tree.rootIds) {
     if (visited.has(rootId)) continue;
-    const branchColumn = nextColumn++;
-    const stack = [rootId];
-    while (stack.length > 0) {
-      const current = stack.pop()!;
-      if (visited.has(current)) continue;
-      visited.add(current);
-      columnMap.set(current, branchColumn);
-      orderedNodes.push(current);
-      const currentNode = tree.nodes[current];
-      if (currentNode) {
-        for (let i = currentNode.children.length - 1; i >= 0; i--) {
-          if (!visited.has(currentNode.children[i])) {
-            stack.push(currentNode.children[i]);
-          }
-        }
-      }
-    }
+    const lane = claimLane(0);
+    layoutSubtree(rootId, lane);
+    release(lane);
+  }
+  // safety net for orphan/cyclic nodes that no root reached
+  for (const id of Object.keys(tree.nodes)) {
+    if (visited.has(id)) continue;
+    const lane = claimLane(0);
+    layoutSubtree(id, lane);
+    release(lane);
   }
 
-  // Now we need to reorder: we want a visual order where branch nodes
-  // appear right after their branch point (interleaved with main trunk).
-  // Strategy: walk main trunk, and after each branch point insert branch nodes.
-  const finalOrder: string[] = [];
-  const branchNodes = new Map<string, string[][]>(); // trunkNodeId -> [branch1Nodes, branch2Nodes, ...]
+  const kindOf = (id: string): BranchKind => {
+    if (tree.nodes[id]?.isSidechain) return 'sidechain';
+    if (forkNodeIds.has(id)) return 'fork';
+    const col = placements.get(id)?.column ?? 0;
+    return col === 0 ? 'trunk' : 'fork';
+  };
 
-  // Group branch nodes by their branch point (parent on trunk)
-  for (const trunkId of mainTrunk) {
-    const node = tree.nodes[trunkId];
-    if (!node || node.children.length <= 1) continue;
-    const branches: string[][] = [];
-    const branchChildren = node.children.filter(id => !mainTrunkSet.has(id));
-    for (const branchStart of branchChildren) {
-      // Collect all nodes in this branch (DFS order)
-      const branchList: string[] = [];
-      const bStack = [branchStart];
-      const bVisited = new Set<string>();
-      while (bStack.length > 0) {
-        const c = bStack.pop()!;
-        if (bVisited.has(c) || mainTrunkSet.has(c)) continue;
-        bVisited.add(c);
-        branchList.push(c);
-        const cn = tree.nodes[c];
-        if (cn) {
-          for (let i = cn.children.length - 1; i >= 0; i--) {
-            bStack.push(cn.children[i]);
-          }
-        }
-      }
-      if (branchList.length > 0) branches.push(branchList);
-    }
-    if (branches.length > 0) branchNodes.set(trunkId, branches);
-  }
-
-  // Build final order: trunk node, then its branches interleaved
-  for (const trunkId of mainTrunk) {
-    finalOrder.push(trunkId);
-    const branches = branchNodes.get(trunkId);
-    if (branches) {
-      for (const branch of branches) {
-        for (const id of branch) {
-          finalOrder.push(id);
-        }
-      }
-    }
-  }
-
-  // Add any remaining nodes not yet in finalOrder
-  const finalSet = new Set(finalOrder);
-  for (const id of orderedNodes) {
-    if (!finalSet.has(id)) {
-      finalOrder.push(id);
-    }
-  }
-
-  // Assign rows based on final order
-  const rowMap = new Map<string, number>();
-  finalOrder.forEach((id, idx) => rowMap.set(id, idx));
-
-  // Build layout nodes
-  const layoutNodes: LayoutNode[] = finalOrder.map((id, row) => {
+  const layoutNodes: LayoutNode[] = [];
+  for (const id of Object.keys(tree.nodes)) {
+    const place = placements.get(id);
+    if (!place) continue;
     const node = tree.nodes[id];
-    const column = columnMap.get(id) || 0;
-    return {
+    layoutNodes.push({
       id,
       node,
-      column,
-      row,
-      x: column * COLUMN_WIDTH + NODE_OFFSET_X,
-      y: row * ROW_HEIGHT,
+      column: place.column,
+      row: place.row,
+      x: place.column * COLUMN_WIDTH + NODE_OFFSET_X,
+      y: place.row * ROW_HEIGHT,
       isBranchPoint: node.children.length > 1,
-      isMainTrunk: mainTrunkSet.has(id),
-    };
-  });
+      isMainTrunk: place.column === 0 && !node.isSidechain,
+      branchKind: kindOf(id),
+      branchLabel: branchLabels[id],
+    });
+  }
 
-  // Build edges
   const edges: LayoutEdge[] = [];
-  for (const id of finalOrder) {
-    const node = tree.nodes[id];
-    if (!node) continue;
-    for (const childId of node.children) {
-      const fromCol = columnMap.get(id) || 0;
-      const toCol = columnMap.get(childId) || 0;
-      const fromRow = rowMap.get(id) || 0;
-      const toRow = rowMap.get(childId) || 0;
-      edges.push({ fromId: id, toId: childId, fromColumn: fromCol, toColumn: toCol, fromRow: fromRow, toRow: toRow });
+  for (const ln of layoutNodes) {
+    for (const childId of ln.node.children) {
+      const childPlace = placements.get(childId);
+      if (!childPlace) continue;
+      edges.push({
+        fromId: ln.id,
+        toId: childId,
+        fromColumn: ln.column,
+        toColumn: childPlace.column,
+        fromRow: ln.row,
+        toRow: childPlace.row,
+        kind: kindOf(childId),
+      });
     }
   }
 
-  return {
-    nodes: layoutNodes,
-    edges,
-    maxColumn: nextColumn - 1,
-    totalRows: finalOrder.length,
-  };
+  return { nodes: layoutNodes, edges, maxColumn, totalRows: row };
 }

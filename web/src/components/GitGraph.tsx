@@ -9,11 +9,36 @@ interface Props {
   selectedNodeId: string | null;
   onSelectNode: (id: string) => void;
   forkMap?: Record<string, string[]>; // nodeId -> fork session IDs
+  nodeSession?: Record<string, string>; // nodeId -> owning session id
+  baseSessionId?: string | null;
 }
 
-export default function GitGraph({ tree, selectedNodeId, onSelectNode, forkMap }: Props) {
+export default function GitGraph({ tree, selectedNodeId, onSelectNode, forkMap, nodeSession, baseSessionId }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const layout = useMemo(() => computeLayout(tree), [tree]);
+
+  const { forkNodeIds, branchLabels } = useMemo(() => {
+    const fset = new Set<string>();
+    const labels: Record<string, string> = {};
+    if (nodeSession) {
+      // The visual trunk is whatever session owns the root — usually the base,
+      // but if the base file was deleted it's the earliest surviving session.
+      const trunkSession = (tree.rootIds[0] && nodeSession[tree.rootIds[0]]) || baseSessionId || undefined;
+      if (trunkSession) {
+        for (const [id, sid] of Object.entries(nodeSession)) {
+          if (sid !== trunkSession) fset.add(id);
+        }
+        // a fork branch "starts" where a node's owning session differs from its parent's
+        for (const id of fset) {
+          const parent = tree.nodes[id]?.parentId;
+          const parentSid = parent ? nodeSession[parent] : undefined;
+          if (!parent || parentSid !== nodeSession[id]) labels[id] = nodeSession[id].slice(0, 8);
+        }
+      }
+    }
+    return { forkNodeIds: fset, branchLabels: labels };
+  }, [tree, nodeSession, baseSessionId]);
+
+  const layout = useMemo(() => computeLayout(tree, { forkNodeIds, branchLabels }), [tree, forkNodeIds, branchLabels]);
 
   // Scroll selected node into view
   useEffect(() => {

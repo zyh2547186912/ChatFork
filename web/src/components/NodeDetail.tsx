@@ -31,11 +31,19 @@ export default function NodeDetail({ node, onClose }: Props) {
           <MetaRow label="时间" value={new Date(node.timestamp).toLocaleString('zh-CN')} />
           {node.model && <MetaRow label="模型" value={node.model} />}
           {node.tokens && (
-            <MetaRow
-              label="Token"
-              value={`${node.tokens.input.toLocaleString()} 输入 + ${node.tokens.output.toLocaleString()} 输出 = ${(node.tokens.input + node.tokens.output).toLocaleString()}`}
-            />
+            <>
+              <MetaRow
+                label="上下文"
+                value={`${(node.tokens.input + node.tokens.cacheCreation + node.tokens.cacheRead).toLocaleString()}`}
+              />
+              <MetaRow
+                label="· 明细"
+                value={`input ${node.tokens.input.toLocaleString()} / 缓存读 ${node.tokens.cacheRead.toLocaleString()} / 缓存写 ${node.tokens.cacheCreation.toLocaleString()}`}
+              />
+              <MetaRow label="输出" value={node.tokens.output.toLocaleString()} />
+            </>
           )}
+          {node.images ? <MetaRow label="图片" value={`${node.images} 张`} valueClass="text-pink-400" /> : null}
           <MetaRow label="子节点" value={`${node.children.length} 个`} />
           {node.isSidechain && <MetaRow label="侧链" value="是" valueClass="text-amber-400" />}
           <MetaRow label="ID" value={node.id} mono />
@@ -61,6 +69,25 @@ export default function NodeDetail({ node, onClose }: Props) {
                     {JSON.stringify(tool.input, null, 2)?.slice(0, 800)}
                   </pre>
                 </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Tool Results */}
+        {node.toolResults && node.toolResults.length > 0 && (
+          <section>
+            <SectionHeader label="工具结果" color="text-sky-400" />
+            <div className="space-y-2">
+              {node.toolResults.map((r, i) => (
+                <pre
+                  key={i}
+                  className={`text-[11px] rounded-lg p-3 overflow-auto max-h-80 whitespace-pre-wrap leading-relaxed border ${
+                    r.isError ? 'bg-red-500/5 border-red-500/15 text-red-300/70' : 'bg-white/[0.02] border-white/5 text-white/40'
+                  }`}
+                >
+                  {r.text || '(空结果)'}
+                </pre>
               ))}
             </div>
           </section>

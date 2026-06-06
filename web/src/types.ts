@@ -1,3 +1,15 @@
+export interface NodeTokens {
+  input: number;
+  output: number;
+  cacheCreation: number;
+  cacheRead: number;
+}
+
+export interface ToolResult {
+  text: string;
+  isError?: boolean;
+}
+
 export interface TreeNode {
   id: string;
   parentId: string | null;
@@ -7,16 +19,25 @@ export interface TreeNode {
   content: string;
   thinking?: string;
   toolUse?: { name: string; input: unknown }[];
+  toolResults?: ToolResult[];
+  images?: number;
   model?: string;
-  tokens?: { input: number; output: number };
+  tokens?: NodeTokens;
   timestamp: string;
   isSidechain: boolean;
+}
+
+export interface TokenSummary {
+  output: number;
+  cacheCreation: number;
+  peakContext: number;
+  lastContext: number;
 }
 
 export interface ConversationTree {
   nodes: Record<string, TreeNode>;
   rootIds: string[];
-  totalTokens: { input: number; output: number };
+  tokenSummary: TokenSummary;
   messageCount: number;
 }
 
@@ -34,4 +55,9 @@ export interface Session {
   lastModified: string;
   threadName?: string;
   source?: 'claude' | 'codex';
+  title?: string;
+  messageCount?: number;
+  cwd?: string;
+  forkOf?: { sessionId: string; nodeId: string };
+  isFork?: boolean;
 }

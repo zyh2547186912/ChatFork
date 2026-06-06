@@ -6,8 +6,7 @@ interface Props {
 }
 
 export default function TokenStats({ tree, sessionInfo }: Props) {
-  const { totalTokens, messageCount } = tree;
-  const total = totalTokens.input + totalTokens.output;
+  const { tokenSummary, messageCount } = tree;
 
   const branchPoints = Object.values(tree.nodes).filter(n => n.children.length > 1).length;
   const sidechains = Object.values(tree.nodes).filter(n => n.isSidechain).length;
@@ -27,7 +26,11 @@ export default function TokenStats({ tree, sessionInfo }: Props) {
       )}
 
       <StatBadge label="消息" value={String(messageCount)} />
-      <StatBadge label="Token" value={formatTokens(total)} detail={`${formatTokens(totalTokens.input)} 输入 / ${formatTokens(totalTokens.output)} 输出`} />
+      <StatBadge label="上下文峰值" value={formatTokens(tokenSummary.peakContext)} detail="单轮最大 prompt：input + 缓存读 + 缓存写" />
+      <StatBadge label="输出" value={formatTokens(tokenSummary.output)} detail="所有助手回复 output_tokens 之和" />
+      {tokenSummary.cacheCreation > 0 && (
+        <StatBadge label="缓存写入" value={formatTokens(tokenSummary.cacheCreation)} detail="cache_creation_input_tokens 之和" />
+      )}
       <StatBadge label="分支点" value={String(branchPoints)} highlight={branchPoints > 0} />
       {sidechains > 0 && (
         <StatBadge label="侧链" value={String(sidechains)} highlight />

@@ -1,5 +1,17 @@
 import type { RawMessage, ContentBlock } from './jsonl.js';
 
+export interface NodeTokens {
+  input: number;
+  output: number;
+  cacheCreation: number;
+  cacheRead: number;
+}
+
+export interface ToolResult {
+  text: string;
+  isError?: boolean;
+}
+
 export interface TreeNode {
   id: string;
   parentId: string | null;
@@ -9,21 +21,98 @@ export interface TreeNode {
   content: string;
   thinking?: string;
   toolUse?: { name: string; input: unknown }[];
+  toolResults?: ToolResult[];
+  images?: number;
   model?: string;
-  tokens?: { input: number; output: number };
+  tokens?: NodeTokens;
   timestamp: string;
   isSidechain: boolean;
+}
+
+/**
+ * Token usage with prompt caching is NOT a simple sum: each assistant turn's
+ * `cache_read` re-counts the entire prior context, so summing per-turn input
+ * massively double-counts. Only `output` and `cache_creation` are additive;
+ * context size is the per-turn (input + cache_creation + cache_read).
+ */
+export interface TokenSummary {
+  output: number;          // Σ output_tokens (additive)
+  cacheCreation: number;   // Σ cache_creation_input_tokens (new cache writes)
+  peakContext: number;     // max per-turn (input + cache_creation + cache_read)
+  lastContext: number;     // last assistant turn's context size
 }
 
 export interface ConversationTree {
   nodes: Record<string, TreeNode>;
   rootIds: string[];
-  totalTokens: { input: number; output: number };
+  tokenSummary: TokenSummary;
   messageCount: number;
 }
 
-/** Extract readable text content from message */
-function extractContent(message: RawMessage['message']): { content: string; thinking?: string; toolUse?: { name: string; input: unknown }[] } {
+type Usage = NonNullable<NonNullable<RawMessage['message']>['usage']>;
+
+/** Normalize a raw usage object into the 4 token figures we track. */
+export function extractTokens(usage: Usage | undefined): NodeTokens | undefined {
+  if (!usage) return undefined;
+  return {
+    input: usage.input_tokens || 0,
+    output: usage.output_tokens || 0,
+    cacheCreation: usage.cache_creation_input_tokens || 0,
+    cacheRead: usage.cache_read_input_tokens || 0,
+  };
+}
+
+/** Aggregate token figures across all assistant turns in a node set. */
+export function computeTokenSummary(nodes: Record<string, TreeNode>): TokenSummary {
+  let output = 0;
+  let cacheCreation = 0;
+  let peakContext = 0;
+  let lastContext = 0;
+  let lastTs = '';
+
+  for (const node of Object.values(nodes)) {
+    const t = node.tokens;
+    if (!t) continue;
+    output += t.output;
+    cacheCreation += t.cacheCreation;
+    const ctx = t.input + t.cacheCreation + t.cacheRead;
+    if (ctx > peakContext) peakContext = ctx;
+    if (node.timestamp >= lastTs) {
+      lastTs = node.timestamp;
+      lastContext = ctx;
+    }
+  }
+
+  return { output, cacheCreation, peakContext, lastContext };
+}
+
+/** tool_result.content is a string OR an array of blocks; keep all text. */
+function flattenToolResult(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((b: any) => (typeof b === 'string' ? b : b?.type === 'text' ? b.text || '' : ''))
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
+function countImages(content: unknown): number {
+  if (Array.isArray(content)) return content.filter((b: any) => b?.type === 'image').length;
+  return 0;
+}
+
+export interface ExtractedContent {
+  content: string;
+  thinking?: string;
+  toolUse?: { name: string; input: unknown }[];
+  toolResults?: ToolResult[];
+  images?: number;
+}
+
+/** Extract readable content from a message WITHOUT losing tool output or images. */
+export function extractContent(message: RawMessage['message']): ExtractedContent {
   if (!message) return { content: '' };
 
   if (typeof message.content === 'string') {
@@ -35,24 +124,32 @@ function extractContent(message: RawMessage['message']): { content: string; thin
     let text = '';
     let thinking: string | undefined;
     const toolUse: { name: string; input: unknown }[] = [];
+    const toolResults: ToolResult[] = [];
+    let images = 0;
 
     for (const block of blocks) {
       if (block.type === 'text' && block.text) {
         text += block.text;
       } else if (block.type === 'thinking' && block.thinking) {
-        thinking = block.thinking;
+        thinking = (thinking || '') + block.thinking;
       } else if (block.type === 'tool_use' && block.name) {
         toolUse.push({ name: block.name, input: block.input });
       } else if (block.type === 'tool_result') {
-        // Don't dump raw tool_result into content — it's noise
-        // Just note that there was a result
-        if (typeof block.content === 'string' && block.content.length > 0) {
-          text += block.content.slice(0, 100);
-        }
+        // Keep the FULL tool output (string or array form); don't truncate.
+        toolResults.push({ text: flattenToolResult(block.content), isError: block.is_error });
+        images += countImages(block.content);
+      } else if (block.type === 'image') {
+        images += 1;
       }
     }
 
-    return { content: text, thinking, toolUse: toolUse.length > 0 ? toolUse : undefined };
+    return {
+      content: text,
+      thinking,
+      toolUse: toolUse.length > 0 ? toolUse : undefined,
+      toolResults: toolResults.length > 0 ? toolResults : undefined,
+      images: images > 0 ? images : undefined,
+    };
   }
 
   return { content: '' };
@@ -85,8 +182,6 @@ function resolveParent(
 export function buildTree(messages: RawMessage[], allParents: Map<string, string | null>): ConversationTree {
   const nodes: Record<string, TreeNode> = {};
   const rootIds: string[] = [];
-  let totalInput = 0;
-  let totalOutput = 0;
 
   // Collect all kept UUIDs first
   const keptUuids = new Set<string>();
@@ -98,15 +193,8 @@ export function buildTree(messages: RawMessage[], allParents: Map<string, string
   for (const msg of messages) {
     if (!msg.uuid) continue;
 
-    const { content, thinking, toolUse } = extractContent(msg.message);
-    const tokens = msg.message?.usage
-      ? { input: msg.message.usage.input_tokens, output: msg.message.usage.output_tokens }
-      : undefined;
-
-    if (tokens) {
-      totalInput += tokens.input;
-      totalOutput += tokens.output;
-    }
+    const { content, thinking, toolUse, toolResults, images } = extractContent(msg.message);
+    const tokens = extractTokens(msg.message?.usage);
 
     // Resolve parent: if direct parent was filtered, walk up to find a kept ancestor
     const resolvedParent = resolveParent(msg.parentUuid, keptUuids, allParents);
@@ -120,6 +208,8 @@ export function buildTree(messages: RawMessage[], allParents: Map<string, string
       content,
       thinking,
       toolUse,
+      toolResults,
+      images,
       model: msg.message?.model,
       tokens,
       timestamp: msg.timestamp,
@@ -140,7 +230,7 @@ export function buildTree(messages: RawMessage[], allParents: Map<string, string
   return {
     nodes,
     rootIds,
-    totalTokens: { input: totalInput, output: totalOutput },
+    tokenSummary: computeTokenSummary(nodes),
     messageCount: Object.keys(nodes).length,
   };
 }

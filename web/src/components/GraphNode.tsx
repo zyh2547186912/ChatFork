@@ -9,32 +9,37 @@ interface Props {
 }
 
 export default function GraphNode({ layoutNode, isSelected, onClick, forkIndicators }: Props) {
-  const { id, node, column, row } = layoutNode;
+  const { id, node, column, row, branchKind, branchLabel } = layoutNode;
   const roleLabel = node.role === 'user' ? '用户' : node.role === 'assistant' ? '助手' : '系统';
   const roleColor = node.role === 'user'
     ? 'text-blue-400'
     : node.role === 'assistant'
       ? 'text-emerald-400'
       : 'text-gray-400';
-  const dotColor = node.role === 'user'
-    ? 'bg-blue-400'
-    : node.role === 'assistant'
-      ? 'bg-emerald-400'
-      : 'bg-gray-400';
+  const isSidechain = branchKind === 'sidechain';
 
   const summary = node.content
     ? node.content.replace(/\n/g, ' ').slice(0, 50)
     : node.toolUse?.length
       ? `[工具: ${node.toolUse[0].name}]`
-      : '(空)';
+      : node.toolResults?.length
+        ? '[工具结果]'
+        : node.images
+          ? `[图片 × ${node.images}]`
+          : '(空)';
 
   const y = row * ROW_HEIGHT;
   const dotX = column * COLUMN_WIDTH + NODE_OFFSET_X;
+  const foWidth = NODE_OFFSET_X + (column + 1) * COLUMN_WIDTH + 400;
+
+  const dotColor = isSelected ? '#a78bfa'
+    : node.role === 'user' ? '#60a5fa'
+      : node.role === 'assistant' ? '#34d399' : '#9ca3af';
 
   return (
     <g>
       {/* Clickable row background */}
-      <foreignObject x={0} y={y} width="100%" height={ROW_HEIGHT}>
+      <foreignObject x={0} y={y} width={foWidth} height={ROW_HEIGHT}>
         <div
           className={`flex items-center h-full px-2 cursor-pointer transition-colors ${
             isSelected
@@ -48,10 +53,18 @@ export default function GraphNode({ layoutNode, isSelected, onClick, forkIndicat
 
           {/* Node label */}
           <div className="flex items-center gap-2 min-w-0 flex-1">
-            <span className={`text-[11px] font-medium flex-shrink-0 ${roleColor}`}>
+            <span className={`text-[11px] font-medium flex-shrink-0 ${roleColor} ${isSidechain ? 'opacity-50' : ''}`}>
               [{roleLabel}]
             </span>
-            <span className="text-[12px] text-white/50 truncate">
+            {branchLabel && (
+              <span className="flex-shrink-0 text-[10px] text-amber-300/80 bg-amber-400/10 px-1.5 py-0.5 rounded font-mono">
+                ⑂ {branchLabel}
+              </span>
+            )}
+            {isSidechain && (
+              <span className="flex-shrink-0 text-[10px] text-white/25 bg-white/5 px-1.5 py-0.5 rounded">侧链</span>
+            )}
+            <span className={`text-[12px] truncate ${isSidechain ? 'text-white/30' : 'text-white/50'}`}>
               {summary}
             </span>
           </div>
@@ -81,9 +94,10 @@ export default function GraphNode({ layoutNode, isSelected, onClick, forkIndicat
         cx={dotX}
         cy={y + ROW_HEIGHT / 2}
         r={layoutNode.isBranchPoint ? 4.5 : 3.5}
-        className={`${isSelected ? 'fill-violet-400' : ''} stroke-current`}
-        fill={isSelected ? undefined : 'currentColor'}
-        style={{ color: isSelected ? '#a78bfa' : node.role === 'user' ? '#60a5fa' : node.role === 'assistant' ? '#34d399' : '#9ca3af' }}
+        className="stroke-current"
+        fill={isSidechain ? 'none' : 'currentColor'}
+        strokeWidth={isSidechain ? 1.5 : 1}
+        style={{ color: dotColor }}
       />
     </g>
   );

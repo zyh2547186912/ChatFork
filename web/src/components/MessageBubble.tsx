@@ -17,6 +17,8 @@ export default function MessageBubble({ node, isExpanded, onToggleExpand, isHigh
   const isAssistant = node.role === 'assistant';
   const isLong = node.content.length > PREVIEW_LENGTH;
   const displayContent = isExpanded || !isLong ? node.content : node.content.slice(0, PREVIEW_LENGTH) + '...';
+  const fmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n));
+  const turnContext = node.tokens ? node.tokens.input + node.tokens.cacheCreation + node.tokens.cacheRead : 0;
 
   // Highlight search matches
   const renderContent = (text: string) => {
@@ -57,9 +59,12 @@ export default function MessageBubble({ node, isExpanded, onToggleExpand, isHigh
             <span className="text-[10px] text-white/20 font-mono">{node.model.replace('claude-', '')}</span>
           )}
 
-          {node.tokens && (
-            <span className="text-[10px] text-white/15">
-              {(node.tokens.input + node.tokens.output).toLocaleString()} tokens
+          {node.tokens && (node.tokens.output > 0 || turnContext > 0) && (
+            <span
+              className="text-[10px] text-white/15"
+              title={`上下文 ${turnContext.toLocaleString()}（input ${node.tokens.input} + 缓存写 ${node.tokens.cacheCreation} + 缓存读 ${node.tokens.cacheRead}） · 输出 ${node.tokens.output.toLocaleString()}`}
+            >
+              ↑{fmt(turnContext)} ↓{fmt(node.tokens.output)}
             </span>
           )}
 
@@ -116,14 +121,40 @@ export default function MessageBubble({ node, isExpanded, onToggleExpand, isHigh
           </details>
         )}
 
+        {/* Tool Results */}
+        {node.toolResults && node.toolResults.length > 0 && (
+          <details className="mb-2">
+            <summary className="text-[11px] text-sky-400/60 cursor-pointer hover:text-sky-400 select-none">
+              工具结果 ({node.toolResults.length} 个{node.toolResults.some(r => r.isError) ? '，含错误' : ''})
+            </summary>
+            <div className="mt-1.5 space-y-1.5">
+              {node.toolResults.map((r, i) => (
+                <pre
+                  key={i}
+                  className={`text-[10px] overflow-auto max-h-60 whitespace-pre-wrap break-words rounded-lg p-2.5 border ${
+                    r.isError ? 'bg-red-500/5 border-red-500/15 text-red-300/70' : 'bg-sky-500/5 border-sky-500/10 text-white/30'
+                  }`}
+                >
+                  {r.text || '(空结果)'}
+                </pre>
+              ))}
+            </div>
+          </details>
+        )}
+
         {/* Content */}
         {node.content ? (
           <div className="text-[13px] text-white/70 leading-relaxed whitespace-pre-wrap break-words">
             {renderContent(displayContent)}
           </div>
-        ) : (
+        ) : (!node.toolResults && !node.images && !node.toolUse && !node.thinking) ? (
           <span className="text-[12px] text-white/20 italic">（无文本内容）</span>
-        )}
+        ) : null}
+
+        {/* Images */}
+        {node.images ? (
+          <div className="mt-1.5 text-[11px] text-pink-400/60">[图片 × {node.images}]</div>
+        ) : null}
 
         {/* Expand/collapse */}
         {isLong && (

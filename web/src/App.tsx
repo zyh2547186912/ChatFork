@@ -11,31 +11,43 @@ type ViewMode = 'conversation' | 'graph';
 
 export default function App() {
   const [tree, setTree] = useState<ConversationTree | null>(null);
-  const [sessionInfo, setSessionInfo] = useState<{ projectId: string; sessionId: string } | null>(null);
+  const [sessionInfo, setSessionInfo] = useState<{ projectId: string; sessionId: string; source?: string } | null>(null);
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('conversation');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [forkResult, setForkResult] = useState<{ sessionId: string; command: string; nodeId: string; gitBranch?: string; gitSwitched?: boolean } | null>(null);
+  const [forkResult, setForkResult] = useState<{ sessionId: string; command: string; nodeId: string; targetCommit?: string | null; gitBranch?: string | null; gitCommands?: string[] } | null>(null);
   const [forkConfirm, setForkConfirm] = useState<string | null>(null);
   const [forkMap, setForkMap] = useState<Record<string, string[]>>({});
+  const [nodeSession, setNodeSession] = useState<Record<string, string>>({});
+  const [nodeCommits, setNodeCommits] = useState<Record<string, string>>({});
+  const [baseSessionId, setBaseSessionId] = useState<string | null>(null);
+  const [convertResult, setConvertResult] = useState<{
+    direction: string;
+    sessions: { newSessionId: string; resumeCommand: string; label?: string; messageCount?: number }[];
+  } | null>(null);
+  const [converting, setConverting] = useState(false);
 
-  const handleSelectSession = (projectId: string, sessionId: string, data: any) => {
-    const { forkMap: fm, ...treeData } = data;
+  const applyTreeData = (data: any) => {
+    const { forkMap: fm, nodeSession: ns, commits, baseSessionId: base, ...treeData } = data;
     setTree(treeData as ConversationTree);
-    setSessionInfo({ projectId, sessionId });
-    setSelectedNodeId(null);
     setForkMap(fm || {});
+    setNodeSession(ns || {});
+    setNodeCommits(commits || {});
+    setBaseSessionId(base || null);
+    setSelectedNodeId(null);
+  };
+
+  const handleSelectSession = (projectId: string, sessionId: string, source: string | undefined, data: any) => {
+    applyTreeData(data);
+    setSessionInfo({ projectId, sessionId, source });
   };
 
   const handleSearchNavigate = (projectId: string, sessionId: string) => {
     fetch(`/api/tree/${projectId}/${sessionId}`)
       .then(r => r.json())
       .then(data => {
-        const { forkMap: fm, ...treeData } = data;
-        setTree(treeData as ConversationTree);
-        setForkMap(fm || {});
-        setSessionInfo({ projectId, sessionId });
-        setSelectedNodeId(null);
+        applyTreeData(data);
+        setSessionInfo({ projectId, sessionId, source: undefined });
         setShowGlobalSearch(false);
       })
       .catch(() => {});
@@ -59,7 +71,7 @@ export default function App() {
       });
       const data = await res.json();
       if (data.success) {
-        setForkResult({ sessionId: data.newSessionId, command: data.resumeCommand, nodeId: forkConfirm, gitBranch: data.gitBranch, gitSwitched: data.gitSwitched });
+        setForkResult({ sessionId: data.newSessionId, command: data.resumeCommand, nodeId: forkConfirm, targetCommit: data.targetCommit, gitBranch: data.gitBranch, gitCommands: data.gitCommands });
         setForkMap(prev => ({
           ...prev,
           [forkConfirm]: [...(prev[forkConfirm] || []), data.newSessionId],
@@ -73,16 +85,40 @@ export default function App() {
     setForkConfirm(null);
   };
 
+  const handleConvert = async () => {
+    if (!sessionInfo) return;
+    // Determine direction based on project source
+    const direction = sessionInfo.projectId.startsWith('codex:') ? 'codex-to-claude' : 'claude-to-codex';
+    setConverting(true);
+    try {
+      const res = await fetch('/api/convert', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: sessionInfo.projectId,
+          sessionId: sessionInfo.sessionId,
+          direction,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setConvertResult({ direction: data.direction, sessions: data.sessions || [] });
+      } else {
+        alert('转换失败: ' + (data.error || '未知错误'));
+      }
+    } catch {
+      alert('转换请求失败');
+    }
+    setConverting(false);
+  };
+
   const handleLoadForkSession = (forkSessionId: string) => {
     if (!sessionInfo) return;
     fetch(`/api/tree/${sessionInfo.projectId}/${forkSessionId}`)
       .then(r => r.json())
       .then(data => {
-        const { forkMap: fm, ...treeData } = data;
-        setTree(treeData as ConversationTree);
-        setForkMap(fm || {});
-        setSessionInfo({ projectId: sessionInfo.projectId, sessionId: forkSessionId });
-        setSelectedNodeId(null);
+        applyTreeData(data);
+        setSessionInfo({ projectId: sessionInfo.projectId, sessionId: forkSessionId, source: undefined });
       })
       .catch(() => alert('加载 Fork 会话失败'));
   };
@@ -164,6 +200,9 @@ export default function App() {
                 tree={tree}
                 sessionInfo={sessionInfo}
                 onFork={handleForkRequest}
+                onLoadForkSession={handleLoadForkSession}
+                onConvert={handleConvert}
+                converting={converting}
                 forkMap={forkMap}
               />
             ) : (
@@ -173,6 +212,8 @@ export default function App() {
                   selectedNodeId={selectedNodeId}
                   onSelectNode={setSelectedNodeId}
                   forkMap={forkMap}
+                  nodeSession={nodeSession}
+                  baseSessionId={baseSessionId}
                 />
                 <aside className="w-96 flex-shrink-0 bg-[#0f0f17] border-l border-white/5 overflow-hidden">
                   {selectedNode ? (
@@ -181,6 +222,7 @@ export default function App() {
                       onFork={handleForkRequest}
                       forkSessions={forkMap[selectedNodeId!]}
                       onLoadForkSession={handleLoadForkSession}
+                      commit={selectedNodeId ? nodeCommits[selectedNodeId] : undefined}
                     />
                   ) : (
                     <div className="flex items-center justify-center h-full text-[12px] text-white/20">
@@ -222,37 +264,101 @@ export default function App() {
           <div className="bg-[#1a1a2e] border border-white/10 rounded-xl p-6 max-w-md mx-4" onClick={e => e.stopPropagation()}>
             <h3 className="text-sm font-medium text-white mb-3">Fork 成功</h3>
 
-            {/* Git 分支切换成功 */}
-            {forkResult.gitSwitched && forkResult.gitBranch && (
-              <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-lg p-3 mb-4">
-                <p className="text-[11px] text-emerald-400">
-                  已切换到分支 <code className="font-mono bg-black/30 px-1 rounded">{forkResult.gitBranch}</code>，文件已恢复到 fork 点状态
-                </p>
+            <div className="bg-black/30 rounded-lg p-3 mb-3">
+              <p className="text-[11px] text-white/30 mb-1">在终端运行以继续这条分支对话：</p>
+              <div className="flex items-center gap-2">
+                <code className="text-sm text-emerald-400 font-mono select-all flex-1 break-all">{forkResult.command}</code>
+                <button
+                  onClick={() => navigator.clipboard.writeText(forkResult.command)}
+                  className="flex-shrink-0 px-2 py-1 rounded text-[10px] bg-violet-500/20 text-violet-300 hover:bg-violet-500/30"
+                >
+                  复制
+                </button>
               </div>
-            )}
+            </div>
 
-            {/* 没有 git 切换 */}
-            {!forkResult.gitSwitched && (
-              <p className="text-xs text-white/50 mb-4">
-                已创建新分支会话。如需恢复文件状态，请使用 git 手动切换到对应 commit。
+            {/* Git 对齐命令：代码是同一套工作树，由用户决定何时对齐 */}
+            {forkResult.gitCommands && forkResult.gitCommands.length > 0 ? (
+              <div className="bg-black/30 rounded-lg p-3 mb-4">
+                <p className="text-[11px] text-white/30 mb-2">
+                  代码是同一套工作树。如需把工作区对齐到 fork 点（commit <code className="text-amber-300/80">{forkResult.targetCommit?.slice(0, 8)}</code>），复制运行：
+                </p>
+                <pre className="text-[12px] text-sky-300/90 font-mono whitespace-pre-wrap break-all leading-relaxed">{forkResult.gitCommands.join('\n')}</pre>
+                <button
+                  onClick={() => navigator.clipboard.writeText(forkResult.gitCommands!.join('\n'))}
+                  className="mt-2 px-2 py-1 rounded text-[10px] bg-sky-500/20 text-sky-300 hover:bg-sky-500/30"
+                >
+                  复制 git 命令
+                </button>
+              </div>
+            ) : (
+              <p className="text-[11px] text-white/30 mb-4">
+                此 fork 点没有可用的自动 commit 锚点（该轮未触发提交或未在 git 仓库内工作），暂无 git 对齐命令。
               </p>
             )}
 
-            <div className="bg-black/30 rounded-lg p-3 mb-4">
-              <p className="text-[11px] text-white/30 mb-1">在终端中运行以下命令继续对话：</p>
-              <code className="text-sm text-emerald-400 font-mono select-all">{forkResult.command}</code>
-            </div>
-
-            <div className="flex gap-2">
-              <button
-                onClick={() => navigator.clipboard.writeText(forkResult.command)}
-                className="px-3 py-1.5 rounded-md text-xs bg-violet-500/20 text-violet-300 hover:bg-violet-500/30"
-              >
-                复制命令
-              </button>
+            <div className="flex justify-end">
               <button
                 onClick={() => setForkResult(null)}
                 className="px-3 py-1.5 rounded-md text-xs bg-white/5 text-white/40 hover:bg-white/10"
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 转换结果弹窗 */}
+      {convertResult && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => setConvertResult(null)}>
+          <div className="bg-[#1a1a2e] border border-white/10 rounded-xl p-6 max-w-lg w-full mx-4" onClick={e => e.stopPropagation()}>
+            <h3 className="text-sm font-medium text-white mb-1">
+              转换成功 · {convertResult.sessions.length} 个会话
+            </h3>
+            <p className="text-xs text-white/50 mb-4">
+              {convertResult.direction === 'claude-to-codex'
+                ? convertResult.sessions.length > 1
+                  ? '整棵对话树（含 fork）已按分支转换为多个 Codex 会话，每条分支可单独继续。'
+                  : '会话已转换为 Codex 格式，可在 Codex CLI 中继续对话。'
+                : '会话已转换为 Claude Code 格式，可在 Claude Code 中继续对话。'}
+            </p>
+
+            <div className="space-y-2 max-h-72 overflow-y-auto mb-4">
+              {convertResult.sessions.map((s, i) => (
+                <div key={s.newSessionId} className="bg-black/30 rounded-lg p-3">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-[11px] text-white/40">
+                      分支 {i + 1}
+                      {typeof s.messageCount === 'number' ? ` · ${s.messageCount} 条` : ''}
+                    </span>
+                    <button
+                      onClick={() => navigator.clipboard.writeText(s.resumeCommand)}
+                      className="text-[10px] text-violet-300 hover:text-violet-200"
+                    >
+                      复制
+                    </button>
+                  </div>
+                  {s.label && (
+                    <p className="text-[11px] text-white/50 mb-1 truncate" title={s.label}>{s.label}</p>
+                  )}
+                  <code className="text-[13px] text-emerald-400 font-mono select-all break-all">{s.resumeCommand}</code>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex gap-2 items-center">
+              {convertResult.sessions.length > 1 && (
+                <button
+                  onClick={() => navigator.clipboard.writeText(convertResult.sessions.map(s => s.resumeCommand).join('\n'))}
+                  className="px-3 py-1.5 rounded-md text-xs bg-violet-500/20 text-violet-300 hover:bg-violet-500/30"
+                >
+                  复制全部命令
+                </button>
+              )}
+              <button
+                onClick={() => setConvertResult(null)}
+                className="px-3 py-1.5 rounded-md text-xs bg-white/5 text-white/40 hover:bg-white/10 ml-auto"
               >
                 关闭
               </button>

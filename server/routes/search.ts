@@ -3,6 +3,8 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { existsSync } from 'node:fs';
+import { listCodexProjects } from '../codex.js';
+import { parseCodexJsonl } from '../parser/codex.js';
 
 const router = Router();
 const CLAUDE_DIR = join(homedir(), '.claude', 'projects');
@@ -32,20 +34,19 @@ router.get('/', async (req, res) => {
       return res.status(400).json({ error: '搜索关键词至少 2 个字符' });
     }
 
-    if (!existsSync(CLAUDE_DIR)) {
-      return res.json({ results: [], total: 0 });
-    }
-
     const queryLower = query.toLowerCase();
     const results: SearchResult[] = [];
     const MAX_RESULTS = 50;
 
-    const projects = await readdir(CLAUDE_DIR);
+    const includeClaude = !projectFilter || !projectFilter.startsWith('codex:');
+    const includeCodex = !projectFilter || projectFilter.startsWith('codex:');
+
+    const projects = existsSync(CLAUDE_DIR) ? await readdir(CLAUDE_DIR) : [];
     const targetProjects = projectFilter
       ? projects.filter(p => p === projectFilter)
       : projects.filter(p => !p.startsWith('.'));
 
-    for (const projectId of targetProjects) {
+    if (includeClaude) for (const projectId of targetProjects) {
       if (results.length >= MAX_RESULTS) break;
 
       const projectDir = join(CLAUDE_DIR, projectId);
@@ -105,6 +106,53 @@ router.get('/', async (req, res) => {
             timestamp: obj.timestamp || '',
             matchContext,
           });
+        }
+      }
+    }
+
+    // Codex sessions (linear) — parse to the shared message form and search text.
+    if (includeCodex && results.length < MAX_RESULTS) {
+      const codexProjects = await listCodexProjects().catch(() => []);
+      for (const project of codexProjects) {
+        if (results.length >= MAX_RESULTS) break;
+        const fullProjectId = `codex:${project.id}`;
+        if (projectFilter && projectFilter !== fullProjectId) continue;
+
+        for (const session of project.sessions) {
+          if (results.length >= MAX_RESULTS) break;
+          let parsed;
+          try { parsed = await parseCodexJsonl(session.filePath); } catch { continue; }
+
+          for (const msg of parsed.messages) {
+            if (results.length >= MAX_RESULTS) break;
+            let text = '';
+            if (typeof msg.message?.content === 'string') text = msg.message.content;
+            else if (Array.isArray(msg.message?.content)) {
+              for (const block of msg.message!.content as any[]) {
+                if (block.type === 'text' && block.text) text += block.text + ' ';
+              }
+            }
+            if (!text) continue;
+
+            const matchIdx = text.toLowerCase().indexOf(queryLower);
+            if (matchIdx === -1) continue;
+
+            const contextStart = Math.max(0, matchIdx - 50);
+            const contextEnd = Math.min(text.length, matchIdx + query.length + 50);
+            const matchContext = (contextStart > 0 ? '...' : '') +
+              text.slice(contextStart, contextEnd) +
+              (contextEnd < text.length ? '...' : '');
+
+            results.push({
+              projectId: fullProjectId,
+              sessionId: session.id,
+              nodeId: msg.uuid,
+              role: msg.message?.role === 'human' ? 'user' : (msg.message?.role || 'assistant'),
+              content: text.slice(0, 200),
+              timestamp: msg.timestamp || '',
+              matchContext,
+            });
+          }
         }
       }
     }
