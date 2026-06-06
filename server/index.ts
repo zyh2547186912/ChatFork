@@ -29,7 +29,11 @@ app.use('/api/export', exportRouter);
 app.use('/api/convert', convertRouter);
 
 // Serve static frontend in production
-const staticDir = join(__dirname, '..', 'web', 'dist');
+// When packaged as exe, static files live next to the executable
+const exeDir = (process as any).pkg ? dirname(process.execPath) : undefined;
+const staticDir = exeDir
+  ? join(exeDir, 'web')
+  : join(__dirname, '..', 'web', 'dist');
 if (existsSync(staticDir)) {
   app.use(express.static(staticDir));
   app.get('*', (_req, res) => {

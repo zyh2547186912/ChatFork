@@ -50,6 +50,20 @@
 
 ## 安装
 
+### 方式一：下载 exe（推荐，解压即用）
+
+从 [Releases](https://github.com/zyh2547186912/ChatFork/releases) 下载对应平台的压缩包，解压后直接运行：
+
+```
+chatfork/
+  chatfork.exe      # Windows 可执行文件（或 Linux 下的 chatfork）
+  web/              # 前端静态资源
+```
+
+双击 `chatfork.exe`，浏览器自动打开 `http://localhost:3388`。
+
+### 方式二：源码运行（适合开发或 Linux 服务器）
+
 ```bash
 git clone https://github.com/zyh2547186912/ChatFork.git
 cd ChatFork
@@ -66,6 +80,10 @@ npm run dev
 # 生产构建
 cd web && npm run build && cd ..
 npm start
+
+# 构建可执行文件（需要 Node.js 20+）
+npm run build:exe
+# 输出到 release/ 目录
 ```
 
 浏览器打开 `http://localhost:3399`（开发模式）或 `http://localhost:3388`（生产模式）。

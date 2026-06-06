@@ -11,9 +11,17 @@
     "dev:server": "tsx watch server/index.ts",
     "dev:web": "cd web && npx vite",
     "build": "tsc -p tsconfig.server.json && cd web && npx vite build",
+    "build:exe": "node scripts/build-exe.mjs",
     "start": "tsx bin/chatfork.ts"
   },
-  "keywords": ["claude-code", "conversation", "tree", "visualization", "fork", "session"],
+  "keywords": [
+    "claude-code",
+    "conversation",
+    "tree",
+    "visualization",
+    "fork",
+    "session"
+  ],
   "license": "MIT",
   "dependencies": {
     "chokidar": "^4.0.3",
@@ -25,7 +33,9 @@
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
     "@types/node": "^22.10.0",
+    "@yao-pkg/pkg": "^6.20.0",
     "concurrently": "^9.1.0",
+    "esbuild": "^0.28.0",
     "tsx": "^4.19.0",
     "typescript": "^5.7.2"
   }
