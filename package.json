@@ -1,8 +1,9 @@
 {
   "name": "chatfork",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Visualize Claude Code conversations as interactive trees",
   "type": "module",
+  "main": "electron/main.cjs",
   "bin": {
     "chatfork": "./dist/bin/chatfork.js"
   },
@@ -12,6 +13,7 @@
     "dev:web": "cd web && npx vite",
     "build": "tsc -p tsconfig.server.json && cd web && npx vite build",
     "build:exe": "node scripts/build-exe.mjs",
+    "build:electron": "node scripts/build-electron.mjs",
     "start": "tsx bin/chatfork.ts"
   },
   "keywords": [
@@ -23,6 +25,30 @@
     "session"
   ],
   "license": "MIT",
+  "build": {
+    "appId": "com.chatfork.app",
+    "productName": "ChatFork",
+    "directories": {
+      "output": "dist-electron"
+    },
+    "files": [
+      "electron/**/*",
+      "dist/server.cjs",
+      "web/dist/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "web/dist",
+        "to": "web"
+      }
+    ],
+    "win": {
+      "target": "dir"
+    },
+    "linux": {
+      "target": "dir"
+    }
+  },
   "dependencies": {
     "chokidar": "^4.0.3",
     "cors": "^2.8.5",
@@ -35,6 +61,8 @@
     "@types/node": "^22.10.0",
     "@yao-pkg/pkg": "^6.20.0",
     "concurrently": "^9.1.0",
+    "electron": "^42.3.3",
+    "electron-builder": "^26.15.0",
     "esbuild": "^0.28.0",
     "tsx": "^4.19.0",
     "typescript": "^5.7.2"

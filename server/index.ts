@@ -29,11 +29,10 @@ app.use('/api/export', exportRouter);
 app.use('/api/convert', convertRouter);
 
 // Serve static frontend in production
-// When packaged as exe, static files live next to the executable
-const exeDir = (process as any).pkg ? dirname(process.execPath) : undefined;
-const staticDir = exeDir
-  ? join(exeDir, 'web')
-  : join(__dirname, '..', 'web', 'dist');
+// Priority: env override (Electron) → pkg exe dir → relative to source
+const staticDir = process.env.CHATFORK_STATIC_DIR
+  || ((process as any).pkg ? join(dirname(process.execPath), 'web') : null)
+  || join(__dirname, '..', 'web', 'dist');
 if (existsSync(staticDir)) {
   app.use(express.static(staticDir));
   app.get('*', (_req, res) => {
